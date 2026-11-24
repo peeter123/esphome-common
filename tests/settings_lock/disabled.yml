@@ -1,0 +1,13 @@
+# Host-platform root for esphome config only (never compiled). No PIN is defined: the disabled lock needs none.
+esphome:
+  name: settings-lock-test
+
+host:
+
+logger:
+  level: DEBUG
+
+api:
+
+packages:
+  lock: !include ../../packages/settings-lock-disabled.yml

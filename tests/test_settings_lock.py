@@ -12,6 +12,13 @@ ROOT = os.path.dirname(HERE)
 HEADER = os.path.join(ROOT, 'components', 'settings_lock', 'settings_lock_core.h')
 TEST_SOURCE = os.path.join(HERE, 'settings_lock', 'core_test.cpp')
 ZIG = ['uvx', '--from', 'ziglang==0.16.0', 'python', '-m', 'ziglang']
+COMPONENT = os.path.join(ROOT, 'components', 'settings_lock')
+COMPONENT_CPP = os.path.join(COMPONENT, 'settings_lock.cpp')
+COMPONENT_H = os.path.join(COMPONENT, 'settings_lock.h')
+PACKAGE = os.path.join(ROOT, 'packages', 'settings-lock.yml')
+PACKAGE_DISABLED = os.path.join(ROOT, 'packages', 'settings-lock-disabled.yml')
+ROOTS = os.path.join(HERE, 'settings_lock')
+ESPHOME_VERSIONS = ('2026.9.1', '2026.10.2')
 
 
 def read(path):
@@ -83,6 +90,183 @@ class CoreHeaderTextTest(unittest.TestCase):
         self.assertIsNotNone(body, 'compare loop not found in check_')
         self.assertNotIn('return', body.group(0))
         self.assertNotIn('break', body.group(0))
+
+
+def strip_yaml_comments(text):
+    return '\n'.join(re.sub(r'(^|\s)#.*$', '', line) for line in text.splitlines())
+
+
+def run_esphome(version, command, root_name):
+    """Runs `uvx esphome==<version> <command> <root>` with the output captured, never shown. Returns (code, output)."""
+    if shutil.which('uvx') is None:
+        raise AssertionError('uvx is not on PATH: cannot fetch ESPHome %s' % version)
+    try:
+        done = subprocess.run(
+            ['uvx', 'esphome==%s' % version, command, os.path.join(ROOTS, root_name + '.yml')],
+            capture_output=True, text=True, timeout=900, cwd=ROOT,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise AssertionError('ESPHome %s could not be fetched or run through uvx: %s' % (version, error))
+    return done.returncode, done.stdout + done.stderr
+
+
+class EsphomeConfigTest(unittest.TestCase):
+    """`esphome config` (and `config-hash`, which generates the C++ in memory) of the host roots: nothing is compiled."""
+
+    def accepted(self, command, root_name):
+        for version in ESPHOME_VERSIONS:
+            with self.subTest(version=version, root=root_name, command=command):
+                code, output = run_esphome(version, command, root_name)
+                self.assertEqual(code, 0, '%s of %s failed at ESPHome %s:\n%s'
+                                 % (command, root_name, version, output[-1500:]))
+
+    def refused(self, root_name, marker):
+        for version in ESPHOME_VERSIONS:
+            with self.subTest(version=version, root=root_name):
+                code, output = run_esphome(version, 'config', root_name)
+                self.assertNotEqual(code, 0, '%s was accepted at ESPHome %s' % (root_name, version))
+                self.assertIn(marker, output, '%s failed at ESPHome %s for another reason:\n%s'
+                              % (root_name, version, output[-1500:]))
+
+    def test_enabled_root_is_valid(self):
+        self.accepted('config', 'enabled')
+
+    def test_ten_minute_unlock_time_is_valid(self):
+        self.accepted('config', 'enabled-10min')
+
+    def test_disabled_root_is_valid_without_a_pin(self):
+        self.accepted('config', 'disabled')
+
+    def test_short_pin_is_refused(self):
+        self.refused('short-pin', 'the PIN must be exactly 4 digits')
+
+    def test_malformed_pin_is_refused(self):
+        self.refused('bad-pin', 'the PIN must be exactly 4 digits')
+
+    def test_unlock_time_of_5_seconds_is_refused(self):
+        self.refused('unlock-5s', 'unlock_duration must be between 10s and 24h')
+
+    def test_unlock_time_of_2_days_is_refused(self):
+        self.refused('unlock-2d', 'unlock_duration must be between 10s and 24h')
+
+    def test_code_generation_of_the_valid_roots(self):
+        for root_name in ('enabled', 'enabled-10min', 'disabled'):
+            self.accepted('config-hash', root_name)
+
+    def test_roots_hold_no_secret_reference(self):
+        for name in os.listdir(ROOTS):
+            if name.endswith('.yml'):
+                self.assertNotIn('!secret', read(os.path.join(ROOTS, name)), name)
+
+
+class PackageTextTest(unittest.TestCase):
+    def setUp(self):
+        self.package = strip_yaml_comments(read(PACKAGE))
+        self.disabled = strip_yaml_comments(read(PACKAGE_DISABLED))
+        self.cpp = strip_comments(read(COMPONENT_CPP))
+        self.header = strip_comments(read(COMPONENT_H))
+
+    def test_packages_read_no_secret(self):
+        self.assertNotIn('!secret', self.package)
+        self.assertNotIn('!secret', self.disabled)
+
+    def test_entity_names_and_the_action(self):
+        for name in ('Settings PIN', 'Settings Lock', 'Settings Unlocked', 'Settings Unlock Seconds Left'):
+            self.assertEqual(self.package.count('name: ' + name + '\n'), 1, name)
+        self.assertNotIn('device_id', self.package)
+        self.assertRegex(self.package, r'action: settings_write')
+        for variable in ('pin', 'entity', 'value'):
+            self.assertRegex(self.package, r'\n\s+%s: string\n' % variable)
+        self.assertIn('api.respond', self.package)
+        self.assertIn('outcome_text', self.package)
+
+    def test_notification(self):
+        self.assertIn('persistent_notification.create', self.package)
+        self.assertIn('${settings_lock_title}', self.package)
+        self.assertIn('${settings_lock_notification_id}', self.package)
+        message = re.search(r'message: (.*)', self.package).group(1)
+        self.assertIn('{{ setting }}', message)
+        self.assertNotRegex(message.lower(), r'settings_pin|\bpin:')
+
+    def test_unlock_time_substitution_and_pin_source(self):
+        self.assertRegex(self.package, r'settings_lock_unlock_duration: 5min')
+        self.assertIn('unlock_duration: ${settings_lock_unlock_duration}', self.package)
+        self.assertIn('pin: "${settings_pin}"', self.package)
+        self.assertNotRegex(self.package, r'\n\s*settings_pin:')
+
+    def test_components_come_from_a_path_relative_to_the_package(self):
+        for text in (self.package, self.disabled):
+            self.assertRegex(text, r'type: local\s+path: \.\./components')
+            self.assertIn('components: [settings_lock]', text)
+
+    def test_disabled_package_holds_only_the_component_switch(self):
+        keys = re.findall(r'^([A-Za-z_]\w*):', self.disabled, flags=re.M)
+        self.assertEqual(keys, ['external_components', 'settings_lock'])
+        self.assertRegex(self.disabled, r'settings_lock:\s+id: settings_guard\s+enabled: false')
+
+    def test_platform_categories_classes_and_icons(self):
+        def platform(name):
+            return read(os.path.join(COMPONENT, name, '__init__.py'))
+        text, button = platform('text'), platform('button')
+        binary_sensor, sensor = platform('binary_sensor'), platform('sensor')
+        self.assertIn('icon="mdi:form-textbox-password"', text)
+        self.assertIn('entity_category=ENTITY_CATEGORY_CONFIG', text)
+        self.assertIn('mode="PASSWORD"', text)
+        self.assertIn('MAX_ENTRY_LENGTH = 8', text)
+        self.assertIn('icon="mdi:lock"', button)
+        self.assertIn('entity_category=ENTITY_CATEGORY_CONFIG', button)
+        self.assertIn('device_class=DEVICE_CLASS_LOCK', binary_sensor)
+        self.assertIn('entity_category=ENTITY_CATEGORY_DIAGNOSTIC', binary_sensor)
+        self.assertIn('device_class=DEVICE_CLASS_DURATION', sensor)
+        self.assertIn('entity_category=ENTITY_CATEGORY_DIAGNOSTIC', sensor)
+        self.assertIn('unit_of_measurement=UNIT_SECOND', sensor)
+        self.assertIn('accuracy_decimals=0', sensor)
+        self.assertNotIn('state_class=', sensor)
+        for source in (text, button, binary_sensor, sensor):
+            self.assertIn('CONF_SETTINGS_LOCK_ID', source)
+
+    def test_pin_field_publishes_the_busy_constant_at_once_and_the_idle_constant_later(self):
+        body = re.search(r'void SettingsLockText::control\(const std::string &value\) \{(.*?)\n\}', self.cpp, flags=re.S)
+        self.assertIsNotNone(body, 'SettingsLockText::control not found')
+        body = body.group(1)
+        busy = body.index('publish_state(kPinFieldBusy)')
+        timeout = body.index('clear_pin_field_later(')
+        idle = body.index('publish_state(kPinFieldIdle)')
+        self.assertLess(busy, timeout)
+        self.assertLess(timeout, idle)
+        self.assertIn('kPinFieldClearMs', re.search(r'void clear_pin_field_later.*?\}', self.header, flags=re.S).group(0))
+        self.assertIn('set_timeout("pin_field_clear", kPinFieldClearMs', self.header)
+        self.assertNotIn('parent->set_timeout', self.cpp)
+        self.assertEqual(len(re.findall(r'publish_state\(', body)), 2)
+        self.assertEqual(len(re.findall(r'\bvalue\b', body)), 2, 'the entry is only handed to the lock')
+        self.assertIn('handle_entry(value.c_str(), value.size())', body)
+
+    def test_no_log_format_takes_the_entry_or_the_pin(self):
+        allowed = re.compile(r'^(action_text\(outcome\)|entry_text\(outcome\)|name\.c_str\(\)|'
+                             r'static_cast<unsigned>\(this->core_\.unlock_ms\(\) / 1000\)|'
+                             r'YESNO\(this->core_\.has_pin\(\)\))$')
+        count = 0
+        for source in (self.cpp, self.header):
+            for call in re.findall(r'ESP_LOG[A-Z]*\((.*?)\);', source, flags=re.S):
+                count += 1
+                parts = re.sub(r'\s+', ' ', call).split(', ', 2)
+                self.assertEqual(parts[0], 'TAG')
+                for argument in parts[2:]:
+                    self.assertRegex(argument.strip(), allowed, 'log call: ' + call)
+        self.assertGreaterEqual(count, 6)
+        self.assertNotIn('ESP_LOG', self.package)
+        self.assertNotIn('logger.log', self.package)
+
+    def test_the_gate_uses_the_core_and_the_action_decides_in_the_specs_order(self):
+        self.assertIn('this->core_.allow(millis())', self.cpp)
+        self.assertRegex(self.cpp, r'bool SettingsLock::is_unlocked\(\) \{\s+if \(!this->enabled_\)\s+return false;')
+        self.assertIn('not confirmed: the write did not pass the settings lock', read(HEADER))
+        order = ['check_action_pin', 'get_number_by_key', 'get_switch_by_key', 'get_select_by_key']
+        positions = [self.cpp.index(item) for item in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn('fnv1_hash_object_id(entity.c_str(), entity.size())', self.cpp)
+        self.assertEqual(self.cpp.count('core_.arm_token()'), 3)
+        self.assertNotIn('include_internal', self.cpp)
 
 
 if __name__ == '__main__':

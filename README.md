@@ -10,6 +10,7 @@ Shared packages and tooling for the `esphome-*` firmware project family. Sibling
 - `packages/heap-fragmentation.yml` — optional heap fragmentation percentage, for ESP32 or ESP8266 consumers; requires `common.yml`.
 - `packages/psram-free.yml` — optional free PSRAM, for ESP32 consumers with a configured `psram` component; requires `common.yml`.
 - `packages/credentials.yml` — the API and OTA encryption keys, the Wi-Fi network and the fallback hotspot password from `secrets.yaml`, for the entrypoints of a [remote consumer](#remote-consumers).
+- `packages/settings-lock.yml` / `packages/settings-lock-disabled.yml` — the shared settings PIN lock with its four entities, the `settings_write` action and the refusal notification, or the switch that leaves it out; the C++ is the component in `components/settings_lock/`. See [Settings lock](#settings-lock).
 - `bin/esphome` / `bin/esphome.ps1` — wrapper scripts that run ESPHome via `uvx`, pinned to whatever version is in the calling project's `requirements.txt`. No local venv, no activation step, works the same on Windows/macOS/Linux as long as `uv` is installed.
 - `bin/esphome-preview` / `bin/esphome-preview.ps1` — shims for `bin/esphome-preview.py`, a Docker-based preview that renders a project's LVGL display on the `host` platform and saves PNGs (see [Display preview](#display-preview-esphome-preview)); `docker/preview/Dockerfile` is its image.
 - `docs/esphome-upgrades/` — one review per ESPHome minor release (breaking changes, C++ API changes, patch fixes), written once and checked against each project when its pin is raised.
@@ -309,6 +310,86 @@ For example, on Windows:
 ```
 
 Projects that do not include `packages/project.yml` keep their own metadata. Any of them that reference `${project_version}` also receive the wrapper's date substitution.
+
+## Settings lock
+
+`packages/settings-lock.yml` adds a settings PIN lock to a firmware that guards some of its settings, such as a heat pump's parameters. A correct 4-digit PIN unlocks the guarded settings for a while; each accepted write restarts that time. A wrong PIN locks the settings again, also during an open window, and blocks further entries for 5 seconds. The settings are locked after boot. The lock is the external component `components/settings_lock/`; the package declares it with a path relative to the package file, so the YAML and the C++ always come from one checkout (a submodule or a remote clone alike). The package reads no `!secret`.
+
+### Setup
+
+The consuming project sets the PIN in its own package (or its entrypoint's substitutions) from its own secret, and includes the shared package:
+
+```yaml
+substitutions:
+  settings_pin: !secret settings_pin   # exactly 4 digits, quoted in secrets.yaml: "0123"
+
+packages:
+  settings_lock: !include ../common/packages/settings-lock.yml
+```
+
+The PIN must be a string of exactly 4 decimal digits. Validation fails for anything else, including an unquoted YAML number such as `0123` (YAML reads it as the number 83). Quote it in `secrets.yaml`.
+
+A root whose parent folder has its own `components/` folder declares the component itself: ESPHome resolves `../components` against the root's folder first.
+
+The component's id is `settings_guard`. A project's guarded write asks it after its own checks (see "Settings lock" in `AGENTS.md`).
+
+### Entities
+
+All four sit on the root device, with fixed names:
+
+| Name | Kind | Category | Notes |
+| --- | --- | --- | --- |
+| `Settings PIN` | text, password mode | Configuration | Enter the PIN here. The field empties itself after each entry. |
+| `Settings Lock` | button | Configuration | Locks the settings at once. |
+| `Settings Unlocked` | binary sensor, device class `lock` | Diagnostic | On while the settings are unlocked. |
+| `Settings Unlock Seconds Left` | sensor, `s`, no state class | Diagnostic | The window's seconds left, 0 while locked. |
+
+The notification for a refused write (title and id) is set with the substitutions `settings_lock_title` (default `Settings are locked`) and `settings_lock_notification_id` (default `settings_locked`). It needs "Allow the device to perform Home Assistant actions" in the device's integration options in Home Assistant; without it the refusal is only logged.
+
+### Unlock time
+
+The unlock time is 5 minutes. A project changes it with the substitution `settings_lock_unlock_duration`, between `10s` and `24h`; validation fails outside that range:
+
+```yaml
+substitutions:
+  settings_lock_unlock_duration: 10min
+```
+
+### Leaving the lock out
+
+Include `packages/settings-lock-disabled.yml` instead of `settings-lock.yml`. The device then has no lock entities and no `settings_write` action, needs no PIN, sends no notification, and every guarded write passes. The disabled package reads no secret either, so a build that includes only that file never touches `settings_pin`.
+
+### The `settings_write` action
+
+Home Assistant automations can write a locked setting without unlocking the UI. The action `esphome.<device>_settings_write` takes three strings:
+
+- `pin`: the PIN;
+- `entity`: the name or object id of a number, switch or select on the device's root device (numbers are tried first, then switches, then selects; internal entities are not reachable);
+- `value`: a number inside the number's range, `on`, `off`, `true` or `false` for a switch, or one of a select's options.
+
+A call that passes writes that one entity once, even while the settings are locked, and answers with success. It does not unlock the settings, restart the window or allow any other write. A refused call answers with an error that names the reason, which Home Assistant raises to the automation: entries are blocked after a wrong PIN, the PIN is not 4 digits, the PIN is wrong, no such entity, the value does not suit the entity, or the write did not pass the lock's gate (the project's own check refused it first, or the entity is not guarded). For an entity the project does not guard, the write is made and the response is still this error. The response never contains a PIN.
+
+A wrong PIN in the action counts as a wrong entry: the settings lock and entries are blocked for 5 seconds, also for the field. An automation with an outdated PIN therefore locks an open window on each call.
+
+Example automation (YAML, with the PIN in Home Assistant's `secrets.yaml`):
+
+```yaml
+actions:
+  - action: esphome.my_device_settings_write
+    data:
+      pin: !secret my_device_settings_pin
+      entity: Heating Limit
+      value: "8"
+```
+
+The PIN is stored where the automation is stored and appears in Home Assistant's traces. The UI automation editor stores it in plain text; `!secret` works only in YAML automations. Anyone who can edit automations or read traces can read it.
+
+### Limits
+
+- Home Assistant's activity log may show the PIN field's two constant states (a single space, then the empty text) after each entry. The entry itself is never published or logged.
+- ESPHome's own text component logs an entry at VERBOSE level, so keep the logger at DEBUG or less verbose.
+- The lock guards only the writes a project routes through it; the project's documentation lists what it does not guard.
+- Tested with ESPHome 2026.9.1 and 2026.10.2 (`esphome config` of host test roots in `tests/settings_lock/`; nothing is compiled by the tests).
 
 ## Display preview (`esphome-preview`)
 

@@ -1,0 +1,12 @@
+# The settings lock switched off: no entities, no action, no notification and no PIN; every guarded write passes the
+# gate. A consuming project selects this file or settings-lock.yml (see "Settings lock" in AGENTS.md).
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [settings_lock]
+
+settings_lock:
+  id: settings_guard
+  enabled: false

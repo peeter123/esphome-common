@@ -167,6 +167,9 @@ one commit. Its first validation of a new commit needs network access.
 - `packages/credentials.yml`: the `!secret` lines of a remote consumer's local
   entrypoints (see "Remote consumers"). Requires `id: ota_esphome` on the
   consumer's OTA entry.
+- `packages/settings-lock.yml` and `packages/settings-lock-disabled.yml`: the shared settings PIN lock (the
+  external component `components/settings_lock/`, four entities, the `settings_write` action, the refusal
+  notification), or its switch-off. A consumer includes exactly one; see "Settings lock" below.
 - `bin/esphome` (POSIX shells) and `bin/esphome.ps1` (PowerShell): run ESPHome
   through `uvx` using the consuming project's `requirements.txt`. Run from that
   project's root. Before ESPHome starts, they compare every esphome-common
@@ -201,6 +204,36 @@ Only genuinely equivalent behavior belongs in common. Similar filenames do not
 make wiring, boards, sleep policy, protocol control, API/OTA settings, or display
 configuration interchangeable. Review entity IDs, defaults, dependencies, and
 compatibility before changing a shared package; check affected consumer variants.
+
+## Settings lock
+
+Any project that guards settings with a PIN uses the shared component, never its own copy of the rules. The rules:
+
+- Include `packages/settings-lock.yml` (or `packages/settings-lock-disabled.yml` to leave the lock out; it needs no
+  PIN). The package reads no secret: the project defines the substitution `settings_pin` (exactly 4 digits, quoted)
+  from its own `!secret`. The component's id is `settings_guard`.
+- The four entities sit on the root device, never on a sub-device, with these names, categories and classes:
+  `Settings PIN` (password text, config category, icon `mdi:form-textbox-password`), `Settings Lock` (button, config
+  category, icon `mdi:lock`), `Settings Unlocked` (binary sensor, diagnostic, device class `lock`) and
+  `Settings Unlock Seconds Left` (sensor, diagnostic, device class `duration`, unit `s`, no state class). Do not
+  rename them or set `device_id` on them.
+- Every guarded write calls `id(settings_guard).allow_write(item->get_name())` after the project's own checks (for
+  example a discovery lock), and sends nothing when it returns false. The call also restarts the unlock window, or
+  uses up the `settings_write` action's one-write token, so call it only for a write that goes ahead. A display or
+  other reader asks `id(settings_guard).is_unlocked()` (false while the lock is disabled); `lock()` locks at once;
+  `set_pin("1234")` hands over a PIN at run time for a project that does not configure one (such a project
+  declares the component without the package's `pin`; it ends an open window).
+- A root whose parent folder has its own `components/` folder declares the component itself: ESPHome resolves `../components` against the root's folder first.
+- Keep the logger at DEBUG or less verbose. ESPHome's text component logs an entry at VERBOSE, which would carry the
+  PIN. Never log, publish or return a PIN or an entry.
+- The unlock time is set only through the substitution `settings_lock_unlock_duration` (default `5min`, between
+  `10s` and `24h`). The notification text comes from `settings_lock_title` and `settings_lock_notification_id`.
+- The project's own documentation lists what the lock does not guard (every write that does not call `allow_write`).
+- The shared lock is tested with ESPHome 2026.9.1 and 2026.10.2 (`esphome config` of the host roots in
+  `tests/settings_lock/`, plus the host build of the state machine). Compiling is not part of the tests.
+
+Changes to the lock keep `components/settings_lock/settings_lock_core.h` free of ESPHome headers and logging, so its
+host test (`tests/settings_lock/core_test.cpp`) keeps covering the rules.
 
 ## Updating ESPHome
 

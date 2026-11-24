@@ -60,7 +60,7 @@ inline const char *action_text(int outcome) {
     case kActionWrong: return "refused: wrong PIN, settings locked, entries blocked for 5 s";
     case kActionNoEntity: return "refused: no such entity";
     case kActionBadValue: return "refused: the value does not suit the entity";
-    case kActionNotGated: return "refused: the write did not reach the settings lock";
+    case kActionNotGated: return "not confirmed: the write did not pass the settings lock (the project refused it, or the entity is not guarded)";
     default: return "?";
   }
 }

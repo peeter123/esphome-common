@@ -1,0 +1,16 @@
+# Host-platform root for esphome config only (never compiled). The PIN is a test value, not a secret.
+substitutions:
+  settings_pin: "1234"
+  settings_lock_unlock_duration: 10min
+esphome:
+  name: settings-lock-test
+
+host:
+
+logger:
+  level: DEBUG
+
+api:
+
+packages:
+  lock: !include ../../packages/settings-lock.yml

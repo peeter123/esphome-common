@@ -1,0 +1,30 @@
+# Host-platform root for esphome config only (never compiled). The PIN is a test value, not a secret.
+substitutions:
+  settings_pin: "1234"
+esphome:
+  name: settings-lock-test
+
+host:
+
+logger:
+  level: DEBUG
+
+api:
+
+packages:
+  lock: !include ../../packages/settings-lock.yml
+
+# A guarded number as a consuming project writes it: its own checks first, then the gate.
+number:
+  - platform: template
+    name: Guarded Number
+    optimistic: true
+    min_value: 0
+    max_value: 20
+    step: 1
+    set_action:
+      - if:
+          condition:
+            lambda: 'return id(settings_guard).allow_write(StringRef("Guarded Number"));'
+          then:
+            - logger.log: Guarded Number written
