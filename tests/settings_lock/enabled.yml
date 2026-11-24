@@ -14,11 +14,14 @@ api:
 packages:
   lock: !include ../../packages/settings-lock.yml
 
-# A guarded number as a consuming project writes it: its own checks first, then the gate.
+# A guarded number as a consuming project writes it: its own checks first, then the gate. It is not
+# optimistic: it publishes the new value only after the gate allows the write and republishes its
+# current state when the gate refuses.
 number:
   - platform: template
+    id: guarded_number
     name: Guarded Number
-    optimistic: true
+    optimistic: false
     min_value: 0
     max_value: 20
     step: 1
@@ -28,3 +31,7 @@ number:
             lambda: 'return id(settings_guard).allow_write(StringRef("Guarded Number"));'
           then:
             - logger.log: Guarded Number written
+            - lambda: 'id(guarded_number).publish_state(x);'
+          else:
+            - lambda: |-
+                if (id(guarded_number).has_state()) id(guarded_number).publish_state(id(guarded_number).state);
