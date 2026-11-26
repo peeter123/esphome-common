@@ -3,8 +3,9 @@
 //
 // A correct 4-digit PIN unlocks the guarded settings for the unlock time given
 // to the constructor, restarted by each accepted write; a wrong PIN locks them
-// (also an open window) and refuses further entries for kBlockMs; the lock is
-// engaged after construction and by force_lock(). Every wait is a flag plus an
+// (also an open window) and refuses further entries for kBlockMs; an entry while
+// no PIN is held is refused and changes nothing; the lock is engaged after
+// construction and by force_lock(). Every wait is a flag plus an
 // unsigned elapsed time (now - start >= limit), so the wrap of the 32-bit
 // millisecond clock plays no part. Neither the held PIN nor an entry has an
 // accessor and nothing here logs: the caller logs only an outcome's text.
@@ -29,6 +30,7 @@ constexpr int kEntryUnlocked = 0;   // field entry: the PIN matched, writes acce
 constexpr int kEntryWrong = 1;      // the PIN did not match: locked, entries blocked for kBlockMs
 constexpr int kEntryBlocked = 2;    // a wrong PIN still blocks entries; the entry was not looked at
 constexpr int kEntryMalformed = 3;  // not exactly 4 decimal digits; the lock state is unchanged
+constexpr int kEntryNoPin = 4;      // well formed, but no PIN is held yet; the lock state is unchanged
 
 inline const char *entry_text(int entry) {
   switch (entry) {
@@ -36,13 +38,14 @@ inline const char *entry_text(int entry) {
     case kEntryWrong: return "wrong PIN: settings locked, entries blocked for 5 s";
     case kEntryBlocked: return "entry ignored: blocked after a wrong PIN";
     case kEntryMalformed: return "entry refused: a PIN is exactly 4 digits";
+    case kEntryNoPin: return "entry refused: no PIN is held yet";
     default: return "?";
   }
 }
 
 // Outcomes of the generic write action, in the spec's order. The core decides
-// kActionBlocked, kActionMalformed and kActionWrong; the caller decides the
-// entity-dependent ones after a kActionOk.
+// kActionBlocked, kActionMalformed, kActionNoPin and kActionWrong; the caller
+// decides the entity-dependent ones after a kActionOk.
 constexpr int kActionOk = 0;
 constexpr int kActionBlocked = 1;    // 1: entries are blocked after a wrong PIN
 constexpr int kActionMalformed = 2;  // 2: the PIN is not exactly 4 digits (lock unchanged)
@@ -50,6 +53,7 @@ constexpr int kActionWrong = 3;      // 3: wrong PIN, counts as a wrong entry
 constexpr int kActionNoEntity = 4;   // 4: caller, no such entity
 constexpr int kActionBadValue = 5;   // 5: caller, the value does not suit the entity
 constexpr int kActionNotGated = 6;   // 6: caller, the write did not reach the lock's gate
+constexpr int kActionNoPin = 7;      // 7: no PIN is held yet (lock unchanged); decided after 2 and before 3
 
 // Texts for the response and the log; none contains a PIN.
 inline const char *action_text(int outcome) {
@@ -57,6 +61,7 @@ inline const char *action_text(int outcome) {
     case kActionOk: return "ok";
     case kActionBlocked: return "refused: entries are blocked after a wrong PIN";
     case kActionMalformed: return "refused: a PIN is exactly 4 digits";
+    case kActionNoPin: return "refused: no PIN is held yet";
     case kActionWrong: return "refused: wrong PIN, settings locked, entries blocked for 5 s";
     case kActionNoEntity: return "refused: no such entity";
     case kActionBadValue: return "refused: the value does not suit the entity";
@@ -79,14 +84,23 @@ class SettingsLockCore {
     return true;
   }
 
-  // Hands over the PIN (a NUL-terminated string). Any hand-over, valid or not,
-  // ends an open window. Anything but exactly 4 decimal digits is refused: no
-  // PIN is held, the settings are locked, false.
+  // Hands over the PIN (a NUL-terminated string). Handing over the PIN already
+  // held changes nothing: an open window stays open and is not restarted (the
+  // whole PIN is compared, with no early exit). Any other hand-over, valid or
+  // not, ends an open window. Anything but exactly 4 decimal digits is refused:
+  // no PIN is held, the settings are locked, false.
   bool set_pin(const char *text) {
     size_t length = 0;
     if (text != nullptr) {
       while (length <= kPinLength && text[length] != '\0')
         length++;
+    }
+    if (pin_set_ && pin_well_formed(text, length)) {
+      unsigned char difference = 0;
+      for (size_t i = 0; i < kPinLength; i++)
+        difference |= (unsigned char) ((unsigned char) text[i] ^ (unsigned char) pin_[i]);
+      if (difference == 0)
+        return true;
     }
     clear_pin_();
     unlocked_ = false;
@@ -119,13 +133,14 @@ class SettingsLockCore {
     return result;
   }
 
-  // The PIN of a write action is checked. Blocked, malformed and wrong are
-  // decided here (a wrong one locks like a wrong field entry); a correct one
+  // The PIN of a write action is checked. Blocked, malformed, no PIN held and
+  // wrong are decided here (a wrong one locks like a wrong field entry); a correct one
   // changes nothing: no unlock, no restart of the window.
   int check_action_pin(const char *text, size_t length, uint32_t now_ms) {
     switch (check_(text, length, now_ms)) {
       case kEntryBlocked: return kActionBlocked;
       case kEntryMalformed: return kActionMalformed;
+      case kEntryNoPin: return kActionNoPin;
       case kEntryWrong: return kActionWrong;
       case kMatch_: return kActionOk;
       default: return kActionWrong;  // fail closed
@@ -206,15 +221,18 @@ class SettingsLockCore {
       pin_[i] = '0';
   }
 
-  // Shared by the field and the action: kEntryBlocked, kEntryMalformed,
-  // kEntryWrong (locks and blocks) or kMatch_ (changes nothing).
+  // Shared by the field and the action, decided in this order: kEntryBlocked,
+  // kEntryMalformed, kEntryNoPin (no PIN held; changes nothing), kEntryWrong
+  // (locks and blocks) or kMatch_ (changes nothing).
   int check_(const char *text, size_t length, uint32_t now_ms) {
     expire(now_ms);
     if (blocked_)
       return kEntryBlocked;
     if (!pin_well_formed(text, length))
       return kEntryMalformed;
-    unsigned char difference = pin_set_ ? 0 : 1;
+    if (!pin_set_)
+      return kEntryNoPin;
+    unsigned char difference = 0;
     for (size_t i = 0; i < kPinLength; i++)
       difference |= (unsigned char) ((unsigned char) text[i] ^ (unsigned char) pin_[i]);
     if (difference == 0)

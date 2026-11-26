@@ -149,8 +149,8 @@ static void test_clock_wrap() {
 static void test_pin_source() {
   SettingsLockCore n;  // no PIN held: nothing unlocks
   CHECK(!n.has_pin());
-  CHECK(enter(n, "0000", 0) == kEntryWrong);
-  CHECK(!n.unlocked());
+  CHECK(enter(n, "0000", 0) == kEntryNoPin);
+  CHECK(!n.unlocked() && !n.blocked());
   SettingsLockCore a;
   CHECK(!a.set_pin("123"));
   CHECK(!a.set_pin("12ab"));
@@ -158,9 +158,9 @@ static void test_pin_source() {
   CHECK(!a.set_pin(""));
   CHECK(!a.set_pin(nullptr));
   CHECK(!a.has_pin());
-  CHECK(enter(a, "0000", 10000) == kEntryWrong);
+  CHECK(enter(a, "0000", 10000) == kEntryNoPin);
   CHECK(!a.unlocked());
-  CHECK(act(a, "0000", 20000) == kActionWrong);
+  CHECK(act(a, "0000", 20000) == kActionNoPin);
   // a valid PIN handed over at run time works; a refused one drops it again
   SettingsLockCore r;
   CHECK(r.set_pin("0042"));
@@ -168,7 +168,7 @@ static void test_pin_source() {
   CHECK(enter(r, "0042", 0) == kEntryUnlocked);
   CHECK(!r.set_pin("bad"));
   CHECK(!r.has_pin() && !r.unlocked());
-  CHECK(enter(r, "0042", 10000) == kEntryWrong);
+  CHECK(enter(r, "0042", 10000) == kEntryNoPin);
 }
 
 // Lock entities: the countdown
@@ -233,20 +233,106 @@ static void test_action_decision() {
 
   // outcome texts exist for every outcome and hold no PIN
   const char *pins[] = {"4711", "0000", "1111"};
-  for (int o = kActionOk; o <= kActionNotGated; o++) {
+  for (int o = kActionOk; o <= kActionNoPin; o++) {
     const char *t = action_text(o);
     CHECK(std::strcmp(t, "?") != 0);
     for (const char *p : pins)
       CHECK(std::strstr(t, p) == nullptr);
   }
-  for (int e = kEntryUnlocked; e <= kEntryMalformed; e++) {
+  for (int e = kEntryUnlocked; e <= kEntryNoPin; e++) {
     const char *t = entry_text(e);
     CHECK(std::strcmp(t, "?") != 0);
     for (const char *p : pins)
       CHECK(std::strstr(t, p) == nullptr);
   }
   CHECK(kActionBlocked == 1 && kActionMalformed == 2 && kActionWrong == 3);
-  CHECK(kActionNoEntity == 4 && kActionBadValue == 5 && kActionNotGated == 6);
+  CHECK(kActionNoEntity == 4 && kActionBadValue == 5 && kActionNotGated == 6 && kActionNoPin == 7);
+  CHECK(kEntryUnlocked == 0 && kEntryWrong == 1 && kEntryBlocked == 2 && kEntryMalformed == 3 && kEntryNoPin == 4);
+}
+
+// No PIN held: refused, and nothing changes
+static void test_no_pin() {
+  SettingsLockCore l;
+  CHECK(enter(l, "4711", 0) == kEntryNoPin);
+  CHECK(!l.unlocked() && !l.blocked());
+  CHECK(enter(l, "4711", 1) == kEntryNoPin);  // no block: the next entry is looked at again
+  CHECK(act(l, "4711", 2) == kActionNoPin);
+  CHECK(!l.blocked() && !l.unlocked());
+  CHECK(enter(l, "12a4", 3) == kEntryMalformed);  // malformed is decided before no PIN
+  CHECK(act(l, "12345", 3) == kActionMalformed);
+  CHECK(std::strcmp(entry_text(kEntryNoPin), "entry refused: no PIN is held yet") == 0);
+  CHECK(std::strcmp(action_text(kActionNoPin), "refused: no PIN is held yet") == 0);
+  // a correct entry right after the PIN arrives unlocks at once
+  CHECK(l.set_pin("4711"));
+  CHECK(enter(l, "4711", 4) == kEntryUnlocked);
+  CHECK(l.unlocked());
+
+  // a block still comes first
+  SettingsLockCore b;
+  b.set_pin("4711");
+  CHECK(enter(b, "0000", 0) == kEntryWrong);
+  b.set_pin(nullptr);  // the PIN is cleared while entries are blocked
+  CHECK(enter(b, "4711", 100) == kEntryBlocked);
+  CHECK(act(b, "4711", 100) == kActionBlocked);
+  CHECK(enter(b, "4711", 5000) == kEntryNoPin);
+
+  // after a refused hand-over an open window is gone and the action is refused as no PIN
+  SettingsLockCore w;
+  w.set_pin("4711");
+  enter(w, "4711", 0);
+  w.set_pin("12ab");
+  CHECK(!w.has_pin() && !w.unlocked());
+  CHECK(act(w, "4711", 10) == kActionNoPin);
+  CHECK(!w.unlocked() && !w.blocked());
+}
+
+// set_pin: the PIN already held changes nothing; any other hand-over locks
+static void test_set_pin_rules() {
+  // the same PIN while unlocked: stays unlocked, the window is not restarted
+  SettingsLockCore s(300000);
+  s.set_pin("4711");
+  enter(s, "4711", 1000);
+  CHECK(s.set_pin("4711"));
+  CHECK(s.has_pin() && s.unlocked());
+  CHECK(s.seconds_left(1000 + 200000) == 100);
+  CHECK(s.set_pin("4711"));  // again, late in the window
+  CHECK(s.write_allowed(1000 + 299999));
+  CHECK(!s.write_allowed(1000 + 300000));  // the original window ran out on time
+  CHECK(!s.unlocked());
+  CHECK(enter(s, "4711", 400000) == kEntryUnlocked);  // the PIN is still held
+
+  // the same PIN while locked: still locked, still held
+  SettingsLockCore k;
+  k.set_pin("4711");
+  CHECK(k.set_pin("4711"));
+  CHECK(!k.unlocked() && k.has_pin());
+
+  // a different PIN while unlocked locks; only the new PIN unlocks
+  SettingsLockCore d;
+  d.set_pin("4711");
+  enter(d, "4711", 0);
+  CHECK(d.set_pin("4712"));
+  CHECK(!d.unlocked() && d.has_pin() && !d.blocked());
+  CHECK(enter(d, "4711", 10) == kEntryWrong);
+  CHECK(enter(d, "4712", 5010) == kEntryUnlocked);
+
+  // a malformed hand-over clears the PIN and locks
+  SettingsLockCore m;
+  m.set_pin("4711");
+  enter(m, "4711", 0);
+  CHECK(!m.set_pin("47112"));
+  CHECK(!m.has_pin() && !m.unlocked());
+  CHECK(enter(m, "4711", 10) == kEntryNoPin);
+
+  // nullptr clears the PIN and locks
+  SettingsLockCore n;
+  n.set_pin("4711");
+  enter(n, "4711", 0);
+  CHECK(!n.set_pin(nullptr));
+  CHECK(!n.has_pin() && !n.unlocked());
+  CHECK(enter(n, "4711", 10) == kEntryNoPin);
+  CHECK(n.set_pin("4711"));  // after a clear, the same text is a new PIN, still locked
+  CHECK(!n.unlocked() && n.has_pin());
 }
 
 // Token rules
@@ -317,6 +403,8 @@ int main() {
   test_countdown();
   test_pin_field();
   test_action_decision();
+  test_no_pin();
+  test_set_pin_rules();
   test_token();
   test_allow();
   if (g_failures != 0) {

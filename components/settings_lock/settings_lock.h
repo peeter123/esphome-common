@@ -42,7 +42,9 @@ class SettingsLock : public Component {
   void set_enabled(bool enabled) { this->enabled_ = enabled; }
   bool is_enabled() const { return this->enabled_; }
 
-  /// Hands over the PIN at run time (a NUL-terminated string of exactly 4 digits). Ends an open window.
+  /// Hands over the PIN at run time (a NUL-terminated string of exactly 4 digits). The PIN already held changes
+  /// nothing, so an open window stays open; a different PIN replaces it and locks, a malformed one or nullptr clears
+  /// it and locks.
   void set_pin(const char *pin) { this->core_.set_pin(pin); }
 
 #ifdef USE_BINARY_SENSOR

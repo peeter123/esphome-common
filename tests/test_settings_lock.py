@@ -82,14 +82,46 @@ class CoreHeaderTextTest(unittest.TestCase):
         self.assertIsNone(re.search(r'\bpin\s*\(\s*\)\s*const', self.code))
         self.assertIsNone(re.search(r'\bconst\s+char\s*\*\s*(get_)?pin\w*\s*\(\s*\)', self.code))
 
+    def test_no_pin_outcomes_and_texts_are_in_the_header_and_hold_no_pin(self):
+        header = read(HEADER)
+        self.assertRegex(header, r'constexpr int kEntryNoPin = 4;')
+        self.assertRegex(header, r'constexpr int kActionNoPin = 7;')
+        texts = {
+            'entry_text': re.search(r'case kEntryNoPin: return "([^"]*)"', header),
+            'action_text': re.search(r'case kActionNoPin: return "([^"]*)"', header),
+        }
+        for name, match in texts.items():
+            self.assertIsNotNone(match, name)
+            self.assertTrue(match.group(1).endswith('no PIN is held yet'), name)
+            self.assertIsNone(re.search(r'\d', match.group(1)), name + ' holds a digit')
+        self.assertIn('case kEntryNoPin: return kActionNoPin;', self.code)
+
+    def test_no_pin_is_decided_between_malformed_and_the_compare(self):
+        check = re.search(r'int check_\(.*?\n  \}', self.code, flags=re.S)
+        self.assertIsNotNone(check, 'check_ not found')
+        body = check.group(0)
+        order = ['return kEntryBlocked', 'return kEntryMalformed', 'return kEntryNoPin', 'difference |=',
+                 'return kEntryWrong']
+        positions = [body.index(item) for item in order]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_set_pin_compares_the_whole_pin_before_clearing(self):
+        body = re.search(r'bool set_pin\(const char \*text\) \{.*?\n  \}', self.code, flags=re.S).group(0)
+        self.assertLess(body.index('difference |='), body.index('clear_pin_()'))
+        loop = re.search(r'for \(size_t i = 0; i < kPinLength; i\+\+\)\s*difference[^;]*;', body)
+        self.assertIsNotNone(loop)
+        self.assertNotIn('return', loop.group(0))
+        self.assertNotIn('break', loop.group(0))
+
     def test_compare_has_no_early_exit_and_waits_are_unsigned_elapsed(self):
         self.assertIn('difference |=', self.code)
         self.assertRegex(self.code, r'now_ms - window_start_ >= unlock_ms_')
         self.assertRegex(self.code, r'now_ms - block_start_ >= kBlockMs')
-        body = re.search(r'for \(size_t i = 0; i < kPinLength; i\+\+\)\s*difference[^;]*;', self.code)
-        self.assertIsNotNone(body, 'compare loop not found in check_')
-        self.assertNotIn('return', body.group(0))
-        self.assertNotIn('break', body.group(0))
+        loops = re.findall(r'for \(size_t i = 0; i < kPinLength; i\+\+\)\s*difference[^;]*;', self.code)
+        self.assertEqual(len(loops), 2, 'expected exactly 2 compare loops (set_pin and check_), found %d' % len(loops))
+        for loop in loops:
+            self.assertNotIn('return', loop)
+            self.assertNotIn('break', loop)
 
 
 def strip_yaml_comments(text):

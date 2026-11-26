@@ -222,7 +222,13 @@ Any project that guards settings with a PIN uses the shared component, never its
   uses up the `settings_write` action's one-write token, so call it only for a write that goes ahead. A display or
   other reader asks `id(settings_guard).is_unlocked()` (false while the lock is disabled); `lock()` locks at once;
   `set_pin("1234")` hands over a PIN at run time for a project that does not configure one (such a project
-  declares the component without the package's `pin`; it ends an open window).
+  declares the component without the package's `pin`). Handing over the PIN already held changes nothing, so an
+  open window stays open and is not restarted; a different PIN replaces the held one and locks; a malformed
+  one or `nullptr` clears it and locks.
+- While no PIN is held (a project that hands it over at run time, before it has, or after a refused hand-over), a well-formed entry or action PIN
+  is refused with its own outcome, entry 4 (`kEntryNoPin`) or action 7 (`kActionNoPin`), and changes nothing: no
+  lock, no block, no window. It is decided after blocked and malformed and before the compare. Outcome numbers are stable: a
+  new outcome takes the next free number, and none is renumbered.
 - A root whose parent folder has its own `components/` folder declares the component itself: ESPHome resolves `../components` against the root's folder first.
 - Keep the logger at DEBUG or less verbose. ESPHome's text component logs an entry at VERBOSE, which would carry the
   PIN. Never log, publish or return a PIN or an entry.
