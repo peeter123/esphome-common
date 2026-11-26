@@ -16,6 +16,8 @@ COMPONENT = os.path.join(ROOT, 'components', 'settings_lock')
 COMPONENT_CPP = os.path.join(COMPONENT, 'settings_lock.cpp')
 COMPONENT_H = os.path.join(COMPONENT, 'settings_lock.h')
 PACKAGE = os.path.join(ROOT, 'packages', 'settings-lock.yml')
+PACKAGE_BASE = os.path.join(ROOT, 'packages', 'settings-lock-base.yml')
+PACKAGE_RUNTIME = os.path.join(ROOT, 'packages', 'settings-lock-runtime-pin.yml')
 PACKAGE_DISABLED = os.path.join(ROOT, 'packages', 'settings-lock-disabled.yml')
 ROOTS = os.path.join(HERE, 'settings_lock')
 ESPHOME_VERSIONS = ('2026.9.1', '2026.10.2')
@@ -169,6 +171,9 @@ class EsphomeConfigTest(unittest.TestCase):
     def test_disabled_root_is_valid_without_a_pin(self):
         self.accepted('config', 'disabled')
 
+    def test_runtime_pin_root_is_valid_without_a_pin_substitution(self):
+        self.accepted('config', 'runtime-pin')
+
     def test_short_pin_is_refused(self):
         self.refused('short-pin', 'the PIN must be exactly 4 digits')
 
@@ -182,7 +187,7 @@ class EsphomeConfigTest(unittest.TestCase):
         self.refused('unlock-2d', 'unlock_duration must be between 10s and 24h')
 
     def test_code_generation_of_the_valid_roots(self):
-        for root_name in ('enabled', 'enabled-10min', 'disabled'):
+        for root_name in ('enabled', 'enabled-10min', 'disabled', 'runtime-pin'):
             self.accepted('config-hash', root_name)
 
     def test_roots_hold_no_secret_reference(self):
@@ -194,40 +199,58 @@ class EsphomeConfigTest(unittest.TestCase):
 class PackageTextTest(unittest.TestCase):
     def setUp(self):
         self.package = strip_yaml_comments(read(PACKAGE))
+        self.base = strip_yaml_comments(read(PACKAGE_BASE))
+        self.runtime = strip_yaml_comments(read(PACKAGE_RUNTIME))
         self.disabled = strip_yaml_comments(read(PACKAGE_DISABLED))
         self.cpp = strip_comments(read(COMPONENT_CPP))
         self.header = strip_comments(read(COMPONENT_H))
 
     def test_packages_read_no_secret(self):
-        self.assertNotIn('!secret', self.package)
-        self.assertNotIn('!secret', self.disabled)
+        for name, text in (('base', self.base), ('enabled', self.package), ('runtime', self.runtime),
+                           ('disabled', self.disabled)):
+            self.assertNotIn('!secret', text, name)
+
+    def test_only_the_enabled_package_sets_a_pin(self):
+        self.assertIn('pin: "${settings_pin}"', self.package)
+        self.assertEqual(len(re.findall(r'^\s*pin:\s*"', self.package, flags=re.M)), 1)
+        self.assertRegex(self.package, r'settings_lock:\n  pin: "\$\{settings_pin\}"\s*$')
+        for name, text in (('base', self.base), ('runtime', self.runtime), ('disabled', self.disabled)):
+            self.assertIsNone(re.search(r'^\s*pin:(?!\s*string\s*$)', text, flags=re.M), name)
+            self.assertNotIn('settings_pin', text, name)
+
+    def test_enabled_and_runtime_packages_include_the_base_and_hold_nothing_else(self):
+        for name, text in (('enabled', self.package), ('runtime', self.runtime)):
+            self.assertRegex(text, r'packages:\s+base: !include settings-lock-base\.yml', name)
+            self.assertEqual(text.count('!include'), 1, name)
+        self.assertEqual(re.findall(r'^([A-Za-z_]\w*):', self.runtime, flags=re.M), ['packages'])
+        self.assertEqual(re.findall(r'^([A-Za-z_]\w*):', self.package, flags=re.M), ['packages', 'settings_lock'])
 
     def test_entity_names_and_the_action(self):
         for name in ('Settings PIN', 'Settings Lock', 'Settings Unlocked', 'Settings Unlock Seconds Left'):
-            self.assertEqual(self.package.count('name: ' + name + '\n'), 1, name)
-        self.assertNotIn('device_id', self.package)
-        self.assertRegex(self.package, r'action: settings_write')
+            self.assertEqual(self.base.count('name: ' + name + '\n'), 1, name)
+        self.assertNotIn('device_id', self.base)
+        self.assertRegex(self.base, r'action: settings_write')
         for variable in ('pin', 'entity', 'value'):
-            self.assertRegex(self.package, r'\n\s+%s: string\n' % variable)
-        self.assertIn('api.respond', self.package)
-        self.assertIn('outcome_text', self.package)
+            self.assertRegex(self.base, r'\n\s+%s: string\n' % variable)
+        self.assertIn('api.respond', self.base)
+        self.assertIn('outcome_text', self.base)
 
     def test_notification(self):
-        self.assertIn('persistent_notification.create', self.package)
-        self.assertIn('${settings_lock_title}', self.package)
-        self.assertIn('${settings_lock_notification_id}', self.package)
-        message = re.search(r'message: (.*)', self.package).group(1)
+        self.assertIn('persistent_notification.create', self.base)
+        self.assertIn('${settings_lock_title}', self.base)
+        self.assertIn('${settings_lock_notification_id}', self.base)
+        message = re.search(r'message: (.*)', self.base).group(1)
         self.assertIn('{{ setting }}', message)
         self.assertNotRegex(message.lower(), r'settings_pin|\bpin:')
 
-    def test_unlock_time_substitution_and_pin_source(self):
-        self.assertRegex(self.package, r'settings_lock_unlock_duration: 5min')
-        self.assertIn('unlock_duration: ${settings_lock_unlock_duration}', self.package)
-        self.assertIn('pin: "${settings_pin}"', self.package)
-        self.assertNotRegex(self.package, r'\n\s*settings_pin:')
+    def test_unlock_time_substitution_and_no_pin_source(self):
+        self.assertRegex(self.base, r'settings_lock_unlock_duration: 5min')
+        self.assertIn('unlock_duration: ${settings_lock_unlock_duration}', self.base)
+        self.assertIsNone(re.search(r'^\s*pin:(?!\s*string\s*$)', self.base, flags=re.M))
+        self.assertNotRegex(self.base, r'\n\s*settings_pin:')
 
     def test_components_come_from_a_path_relative_to_the_package(self):
-        for text in (self.package, self.disabled):
+        for text in (self.base, self.disabled):
             self.assertRegex(text, r'type: local\s+path: \.\./components')
             self.assertIn('components: [settings_lock]', text)
 
@@ -286,8 +309,9 @@ class PackageTextTest(unittest.TestCase):
                 for argument in parts[2:]:
                     self.assertRegex(argument.strip(), allowed, 'log call: ' + call)
         self.assertGreaterEqual(count, 6)
-        self.assertNotIn('ESP_LOG', self.package)
-        self.assertNotIn('logger.log', self.package)
+        for text in (self.base, self.package, self.runtime):
+            self.assertNotIn('ESP_LOG', text)
+            self.assertNotIn('logger.log', text)
 
     def test_the_gate_uses_the_core_and_the_action_decides_in_the_specs_order(self):
         self.assertIn('this->core_.allow(millis())', self.cpp)

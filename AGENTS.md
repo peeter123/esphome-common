@@ -105,6 +105,11 @@ the layout above in four ways:
   ESPHome fetches a commit only by its full SHA, and `refresh: never` fits an
   immutable commit: ESPHome fetches it once into its cache, and later
   validation works offline.
+  Another package file of the consumer may take further shared packages, such
+  as a settings lock package, as its own entry of the same shape: `url:`
+  followed directly by `ref:` with the gitlink's full SHA, then `refresh: never`
+  and `files:`. Both wrappers check every such entry in the root YAML and under
+  `packages/`.
 - `packages/base.yml` reads no secret. It declares `api:` without encryption,
   `ota:` as a list with one `- platform: esphome` entry with `id: ota_esphome`,
   and `wifi:` with `id: wifi_id` and `ap: {}`.
@@ -167,9 +172,12 @@ one commit. Its first validation of a new commit needs network access.
 - `packages/credentials.yml`: the `!secret` lines of a remote consumer's local
   entrypoints (see "Remote consumers"). Requires `id: ota_esphome` on the
   consumer's OTA entry.
-- `packages/settings-lock.yml` and `packages/settings-lock-disabled.yml`: the shared settings PIN lock (the
-  external component `components/settings_lock/`, four entities, the `settings_write` action, the refusal
-  notification), or its switch-off. A consumer includes exactly one; see "Settings lock" below.
+- `packages/settings-lock-base.yml`: the shared settings PIN lock without a PIN source (the external component
+  `components/settings_lock/`, four entities, the `settings_write` action, the refusal notification). A project never
+  includes it directly.
+- `packages/settings-lock.yml` (the base plus the PIN from the configuration), `packages/settings-lock-runtime-pin.yml`
+  (the base, the PIN handed over with `set_pin()`) and `packages/settings-lock-disabled.yml` (the lock switched off).
+  A consumer includes exactly one of the three; see "Settings lock" below.
 - `bin/esphome` (POSIX shells) and `bin/esphome.ps1` (PowerShell): run ESPHome
   through `uvx` using the consuming project's `requirements.txt`. Run from that
   project's root. Before ESPHome starts, they compare every esphome-common
@@ -209,9 +217,14 @@ compatibility before changing a shared package; check affected consumer variants
 
 Any project that guards settings with a PIN uses the shared component, never its own copy of the rules. The rules:
 
-- Include `packages/settings-lock.yml` (or `packages/settings-lock-disabled.yml` to leave the lock out; it needs no
-  PIN). The package reads no secret: the project defines the substitution `settings_pin` (exactly 4 digits, quoted)
-  from its own `!secret`. The component's id is `settings_guard`.
+- Include exactly one of three packages, never `packages/settings-lock-base.yml` alone (it holds no PIN source):
+  - `packages/settings-lock.yml`, when the PIN comes from the configuration: the project defines the substitution
+    `settings_pin` (exactly 4 digits, quoted) from its own `!secret`. Only this package sets `pin:`.
+  - `packages/settings-lock-runtime-pin.yml`, when the project obtains the PIN at run time and hands it over with
+    `set_pin()`, for example from a setting it stores itself. It sets no `pin:` and needs no `settings_pin`.
+  - `packages/settings-lock-disabled.yml`, to leave the lock out; it needs no PIN.
+
+  No package reads a secret. The component's id is `settings_guard`.
 - The four entities sit on the root device, never on a sub-device, with these names, categories and classes:
   `Settings PIN` (password text, config category, icon `mdi:form-textbox-password`), `Settings Lock` (button, config
   category, icon `mdi:lock`), `Settings Unlocked` (binary sensor, diagnostic, device class `lock`) and
@@ -221,8 +234,8 @@ Any project that guards settings with a PIN uses the shared component, never its
   example a discovery lock), and sends nothing when it returns false. The call also restarts the unlock window, or
   uses up the `settings_write` action's one-write token, so call it only for a write that goes ahead. A display or
   other reader asks `id(settings_guard).is_unlocked()` (false while the lock is disabled); `lock()` locks at once;
-  `set_pin("1234")` hands over a PIN at run time for a project that does not configure one (such a project
-  declares the component without the package's `pin`). Handing over the PIN already held changes nothing, so an
+  `set_pin("1234")` hands over a PIN at run time for a project that does not configure one (such a project includes
+  `packages/settings-lock-runtime-pin.yml`). Handing over the PIN already held changes nothing, so an
   open window stays open and is not restarted; a different PIN replaces the held one and locks; a malformed
   one or `nullptr` clears it and locks.
 - While no PIN is held (a project that hands it over at run time, before it has, or after a refused hand-over), a well-formed entry or action PIN
@@ -232,6 +245,9 @@ Any project that guards settings with a PIN uses the shared component, never its
 - A root whose parent folder has its own `components/` folder declares the component itself: ESPHome resolves `../components` against the root's folder first.
 - Keep the logger at DEBUG or less verbose. ESPHome's text component logs an entry at VERBOSE, which would carry the
   PIN. Never log, publish or return a PIN or an entry.
+- The lock's substitutions (`settings_pin`, `settings_lock_title`, `settings_lock_notification_id`,
+  `settings_lock_unlock_duration`) are set in the entrypoint or in the package file that includes the lock: ESPHome
+  walks sibling packages last-first, so an override in an earlier sibling package loses to the base's default.
 - The unlock time is set only through the substitution `settings_lock_unlock_duration` (default `5min`, between
   `10s` and `24h`). The notification text comes from `settings_lock_title` and `settings_lock_notification_id`.
 - The project's own documentation lists what the lock does not guard (every write that does not call `allow_write`).

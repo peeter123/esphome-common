@@ -1,0 +1,14 @@
+# Host-platform root for esphome config only (never compiled). No PIN is configured: a project on the run-time PIN
+# package hands the PIN over with set_pin().
+esphome:
+  name: settings-lock-test
+
+host:
+
+logger:
+  level: DEBUG
+
+api:
+
+packages:
+  lock: !include ../../packages/settings-lock-runtime-pin.yml

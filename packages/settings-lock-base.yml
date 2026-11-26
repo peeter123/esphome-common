@@ -1,0 +1,75 @@
+# Shared settings PIN lock, without a PIN source: the component, its four entities, the settings_write action and the
+# refusal notification. A project does not include this file directly: it includes settings-lock.yml (PIN from the
+# configuration) or settings-lock-runtime-pin.yml (PIN handed over at run time). This file reads no secret and sets no
+# PIN. The project's guarded writes call `id(settings_guard).allow_write(item->get_name())` after their own checks. See
+# "Settings lock" in AGENTS.md.
+#
+# The component's C++ comes from ../components: ESPHome looks for ../components next to the consumer's root
+# configuration first, then next to this file.
+
+substitutions:
+  settings_lock_unlock_duration: 5min # 10s to 24h
+  settings_lock_title: Settings are locked
+  settings_lock_notification_id: settings_locked
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [settings_lock]
+
+settings_lock:
+  id: settings_guard
+  unlock_duration: ${settings_lock_unlock_duration}
+  # Needs "Allow the device to perform Home Assistant actions" in the device's integration options; without it only
+  # the log shows the refusal. One notification id, so repeated refusals replace the notification. The message names
+  # the setting and never a PIN.
+  on_write_refused:
+    - homeassistant.action:
+        action: persistent_notification.create
+        data:
+          title: ${settings_lock_title}
+          notification_id: ${settings_lock_notification_id}
+        data_template:
+          message: "{{ setting }} was not changed: enter the PIN in Settings PIN first."
+        variables:
+          setting: !lambda 'return setting;'
+
+text:
+  - platform: settings_lock
+    settings_lock_id: settings_guard
+    name: Settings PIN
+
+button:
+  - platform: settings_lock
+    settings_lock_id: settings_guard
+    name: Settings Lock
+
+binary_sensor:
+  - platform: settings_lock
+    settings_lock_id: settings_guard
+    name: Settings Unlocked
+
+sensor:
+  - platform: settings_lock
+    settings_lock_id: settings_guard
+    name: Settings Unlock Seconds Left
+
+api:
+  # Home Assistant action esphome.<device>_settings_write: writes one number, switch or select of the root device
+  # while the settings are locked, for the correct PIN. It unlocks nothing and restarts no window. The response is
+  # success or the error message; neither contains a PIN.
+  actions:
+    - action: settings_write
+      variables:
+        pin: string
+        entity: string
+        value: string
+      then:
+        - lambda: |-
+            id(settings_guard).write_setting(pin, entity, value);
+        - api.respond:
+            success: !lambda 'return id(settings_guard).last_outcome() == 0;'
+            error_message: !lambda |-
+              int o = id(settings_guard).last_outcome();
+              return o == 0 ? std::string() : std::string(id(settings_guard).outcome_text(o));

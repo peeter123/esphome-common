@@ -1,0 +1,10 @@
+# The shared settings PIN lock with its PIN handed over at run time: the base only, with no `pin:` in the configuration
+# and no secret read here. The consuming project hands the PIN to the component with
+# `id(settings_guard).set_pin("1234")` (exactly 4 digits). Until it does, entries and the settings_write action are
+# refused as "no PIN is held yet" and block nothing. Handing over the PIN already held keeps an open window open; a
+# different PIN, a malformed one or nullptr locks. The lock, its entities and the action come from
+# settings-lock-base.yml. A project includes exactly one of this file, settings-lock.yml and settings-lock-disabled.yml.
+# See "Settings lock" in AGENTS.md.
+
+packages:
+  base: !include settings-lock-base.yml

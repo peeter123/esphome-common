@@ -10,7 +10,7 @@ Shared packages and tooling for the `esphome-*` firmware project family. Sibling
 - `packages/heap-fragmentation.yml` — optional heap fragmentation percentage, for ESP32 or ESP8266 consumers; requires `common.yml`.
 - `packages/psram-free.yml` — optional free PSRAM, for ESP32 consumers with a configured `psram` component; requires `common.yml`.
 - `packages/credentials.yml` — the API and OTA encryption keys, the Wi-Fi network and the fallback hotspot password from `secrets.yaml`, for the entrypoints of a [remote consumer](#remote-consumers).
-- `packages/settings-lock.yml` / `packages/settings-lock-disabled.yml` — the shared settings PIN lock with its four entities, the `settings_write` action and the refusal notification, or the switch that leaves it out; the C++ is the component in `components/settings_lock/`. See [Settings lock](#settings-lock).
+- `packages/settings-lock.yml` / `packages/settings-lock-runtime-pin.yml` / `packages/settings-lock-disabled.yml` — the shared settings PIN lock with its four entities, the `settings_write` action and the refusal notification, with the PIN from the configuration or handed over at run time, or the switch that leaves it out (the first two share `packages/settings-lock-base.yml`); the C++ is the component in `components/settings_lock/`. See [Settings lock](#settings-lock).
 - `bin/esphome` / `bin/esphome.ps1` — wrapper scripts that run ESPHome via `uvx`, pinned to whatever version is in the calling project's `requirements.txt`. No local venv, no activation step, works the same on Windows/macOS/Linux as long as `uv` is installed.
 - `bin/esphome-preview` / `bin/esphome-preview.ps1` — shims for `bin/esphome-preview.py`, a Docker-based preview that renders a project's LVGL display on the `host` platform and saves PNGs (see [Display preview](#display-preview-esphome-preview)); `docker/preview/Dockerfile` is its image.
 - `docs/esphome-upgrades/` — one review per ESPHome minor release (breaking changes, C++ API changes, patch fixes), written once and checked against each project when its pin is raised.
@@ -313,11 +313,11 @@ Projects that do not include `packages/project.yml` keep their own metadata. Any
 
 ## Settings lock
 
-`packages/settings-lock.yml` adds a settings PIN lock to a firmware that guards some of its settings, such as a heat pump's parameters. A correct 4-digit PIN unlocks the guarded settings for a while; each accepted write restarts that time. A wrong PIN locks the settings again, also during an open window, and blocks further entries for 5 seconds. The settings are locked after boot. The lock is the external component `components/settings_lock/`; the package declares it with a path relative to the package file, so the YAML and the C++ always come from one checkout (a submodule or a remote clone alike). The package reads no `!secret`.
+`packages/settings-lock.yml` adds a settings PIN lock, with the PIN from the project's configuration, to a firmware that guards some of its settings, such as a heat pump's parameters. A correct 4-digit PIN unlocks the guarded settings for a while; each accepted write restarts that time. A wrong PIN locks the settings again, also during an open window, and blocks further entries for 5 seconds. The settings are locked after boot. The lock is the external component `components/settings_lock/`; the shared base package `packages/settings-lock-base.yml` declares it with a path relative to the base file, so the YAML and the C++ always come from one checkout (a submodule or a remote clone alike). A project includes exactly one of `settings-lock.yml` (PIN from the configuration), `settings-lock-runtime-pin.yml` (PIN handed over at run time, see "Run-time PIN") and `settings-lock-disabled.yml`, never the base alone. No package reads a `!secret`.
 
 ### Setup
 
-The consuming project sets the PIN in its own package (or its entrypoint's substitutions) from its own secret, and includes the shared package:
+A project with `common/` sets the PIN in its own package (or its entrypoint's substitutions) from its own secret, and includes the shared package:
 
 ```yaml
 substitutions:
@@ -326,6 +326,19 @@ substitutions:
 packages:
   settings_lock: !include ../common/packages/settings-lock.yml
 ```
+
+A remote consumer (see "Remote consumers" in `AGENTS.md`) keeps secrets out of its packages: it sets `settings_pin` from its secret in its entrypoints, as it does for `credentials.yml`, and never in the package file next to the remote entry. It has no `common/` content, because ESPHome fetches a remote package as a shallow clone without submodules and `common/` is empty there. It takes the lock as its own remote package entry in the package file that includes the lock, with the full SHA of the `common` gitlink:
+
+```yaml
+packages:
+  settings_lock:
+    url: https://github.com/peeter123/esphome-common
+    ref: <full 40-character SHA of the common gitlink>
+    refresh: never
+    files: [packages/settings-lock.yml]
+```
+
+The lock's substitutions (`settings_pin`, `settings_lock_title`, `settings_lock_notification_id`, `settings_lock_unlock_duration`) are set in the entrypoint or in the package file that includes the lock. ESPHome walks sibling packages last-first, so an override in an earlier sibling package loses to the base's default.
 
 The PIN must be a string of exactly 4 decimal digits. Validation fails for anything else, including an unquoted YAML number such as `0123` (YAML reads it as the number 83). Quote it in `secrets.yaml`.
 
@@ -354,6 +367,10 @@ The unlock time is 5 minutes. A project changes it with the substitution `settin
 substitutions:
   settings_lock_unlock_duration: 10min
 ```
+
+### Run-time PIN
+
+A project that obtains the PIN at run time (for example from a setting it stores itself) includes `packages/settings-lock-runtime-pin.yml` instead of `settings-lock.yml`. It defines no `settings_pin` and the package sets no `pin:`. A remote consumer takes it as a remote package entry of the same shape as in "Setup", with `files: [packages/settings-lock-runtime-pin.yml]`; a project with `common/` includes `!include ../common/packages/settings-lock-runtime-pin.yml`. The lock's substitutions follow the rule in "Setup". The project hands the PIN over with `id(settings_guard).set_pin("1234")`. Until it does, entries and `settings_write` are refused as "no PIN is held yet", without a block. Handing over the PIN already held keeps an open window open; a different PIN, a malformed one or `nullptr` locks.
 
 ### Leaving the lock out
 
