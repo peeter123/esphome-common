@@ -154,7 +154,9 @@ one commit. Its first validation of a new commit needs network access.
   logger/debug/network/time configuration in consumers; inspect their actual
   composition. It declares the sub-device `adapter_device`
   (`esphome: devices:`), named by the substitution `adapter_name` (default
-  `${friendly_name} Adapter`). Each entity of this file and of the heap and
+  `${friendly_name} Adapter`), with `relation: via`. ESPHome 2026.11.0 and
+  later require `relation:` on every sub-device, and earlier releases reject
+  it, so `common.yml` requires ESPHome 2026.11.0 or later. Each entity of this file and of the heap and
   PSRAM packages sets `device_id: adapter_device` itself. A consumer needs a
   `friendly_name` substitution (without one, ESPHome only warns that it could
   not resolve all the variables and names the sub-device literally

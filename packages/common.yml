@@ -6,6 +6,7 @@ esphome:
   devices:
     - id: adapter_device
       name: ${adapter_name}
+      relation: via
 
 sensor:
   - platform: wifi_signal

@@ -4,7 +4,7 @@ Shared packages and tooling for the `esphome-*` firmware project family. Sibling
 
 ## What's in here
 
-- `packages/common.yml` — the shared diagnostics package: WiFi signal, uptime, free heap, main loop time, CPU frequency, device info, status binary sensor, firmware version, board name, IP address, reset reason, Home Assistant time, and a restart button.
+- `packages/common.yml` — the shared diagnostics package: WiFi signal, uptime, free heap, main loop time, CPU frequency, device info, status binary sensor, firmware version, board name, IP address, reset reason, Home Assistant time, and a restart button. Requires ESPHome 2026.11.0 or later (see [Adapter sub-device](#adapter-sub-device)).
 - `packages/project.yml` — project metadata: define `project_name` in the consuming project; `project_version` defaults to `dev` for direct ESPHome calls.
 - `packages/heap-min.yml` — optional minimum free heap since boot, for ESP32 or LibreTiny consumers on ESPHome 2026.2.0 or later; requires `common.yml`.
 - `packages/heap-fragmentation.yml` — optional heap fragmentation percentage, for ESP32 or ESP8266 consumers; requires `common.yml`.
@@ -54,7 +54,11 @@ reports free external PSRAM in bytes. It requires `common.yml`, `debug` and a co
 
 ## Adapter sub-device
 
-`packages/common.yml` declares the sub-device `adapter_device`. Each entity of
+`packages/common.yml` declares the sub-device `adapter_device` with
+`relation: via`, the relation ESPHome gave every sub-device before 2026.11.0.
+ESPHome 2026.11.0 and later require `relation:` on every sub-device, and
+earlier releases reject it, so `common.yml` requires ESPHome 2026.11.0 or
+later. Each entity of
 `common.yml`, `heap-min.yml`, `heap-fragmentation.yml` and `psram-free.yml`
 sets `device_id: adapter_device` itself, so Home Assistant
 lists the ESP's diagnostics apart from the device's own entities. The
