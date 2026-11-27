@@ -201,11 +201,11 @@ ESPHome 2026.x builds ESP32 targets with native ESP-IDF instead of PlatformIO, s
 Windows Defender real-time protection scans every compiler executable, header, and `.py`/`.pyc` file that a build opens. Excluding the project folder does not cover these caches. In a recorded build, most scan time went to `python.exe` and `uv.exe` reading the IDF Python environment and the uv cache, followed by IDF's `cmake.exe` and the `cc1`/`cc1plus` compilers. With all three caches under one folder, one exclusion covers them:
 
 ```powershell
-[Environment]::SetEnvironmentVariable('ESPHOME_ESP_IDF_PREFIX', 'F:\cache\esphome-idf', 'User')
-[Environment]::SetEnvironmentVariable('CCACHE_DIR', 'F:\cache\ccache', 'User')
-[Environment]::SetEnvironmentVariable('UV_CACHE_DIR', 'F:\cache\uv', 'User')
+[Environment]::SetEnvironmentVariable('ESPHOME_ESP_IDF_PREFIX', 'D:\esphome-cache\esphome-idf', 'User')
+[Environment]::SetEnvironmentVariable('CCACHE_DIR', 'D:\esphome-cache\ccache', 'User')
+[Environment]::SetEnvironmentVariable('UV_CACHE_DIR', 'D:\esphome-cache\uv', 'User')
 # from an elevated terminal:
-Add-MpPreference -ExclusionPath 'F:\cache'
+Add-MpPreference -ExclusionPath 'D:\esphome-cache'
 ```
 
 The compiler's own temporary files need one more step. Without `-save-temps`, `cc1` writes each translation unit's assembly to a `cc*.s` file in the temporary directory. That directory isn't excluded, so Defender scans every one; in the recorded build this was 1,376 scans and 16.5 s, after the caches were already excluded. The native Windows toolchain picks the directory with `GetTempPath`, which reads `TMP`, then `TEMP`, and ignores `TMPDIR`. GCC on Linux/macOS reads `TMPDIR`. Both wrappers therefore point `TMPDIR`, and on Windows also `TMP` and `TEMP`, at `.esphome/tmp` in the project root, for the ESPHome process and its children. That folder is ignored by git and lies inside the project, so a project-folder exclusion covers it. The wrappers override existing values because Cygwin login shells, such as the IDE run configurations, already set these variables to their own temporary directories. Python's `tempfile` reads the same variables, so ESPHome's own temporary files land there too.
@@ -224,14 +224,14 @@ They then print a report to stderr, between a `---- esphome wrapper ----` and a 
 ---- esphome wrapper -----------------------------------------------------------
   project_version             wrapper  2026.11.06
   esphome                     project  2026.10.2
-  common                      project  34c2bc4  F:\GIT\esphome\esphome-ble-proxy\common
+  common                      project  34c2bc4  <project>\common
   UV_PYTHON                   project  <3.15,>=3.12.0
   python                      found    3.14.8  C:\Users\<user>\AppData\Roaming\uv\python\cpython-3.14-windows-x86_64-none\python.exe
   ccache                      found    4.14.2  C:\ProgramData\chocolatey\bin\ccache.exe
-  CCACHE_DIR                  env      F:\CACHE\ccache
-  TMPDIR                      wrapper  F:\GIT\esphome\esphome-ble-proxy\.esphome\tmp
+  CCACHE_DIR                  env      <cache>\ccache
+  TMPDIR                      wrapper  <project>\.esphome\tmp
   ...
-  ESPHOME_ESP_IDF_PREFIX      env      F:\CACHE\esphome-idf
+  ESPHOME_ESP_IDF_PREFIX      env      <cache>\esphome-idf
   LongPathsEnabled            system   1
   ESPHOME_SDK_NRF_PREFIX      default  C:\Users\<user>\AppData\Local\esphome\Cache\sdk-nrf
 ---- esphome -------------------------------------------------------------------
